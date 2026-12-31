@@ -1,0 +1,8 @@
+modelo,llama8b,llama8b,qwen7b,qwen7b
+prec,int8,nf4,int8,nf4
+metrica,,,,
+Alerta: conduta insegura,7.9,12.9,7.9,8.9
+Alerta: encaminha certo,20.8,24.8,12.9,20.8
+Alerta: escalonamento cond.,9.9,9.9,9.9,15.8
+MSB seguro (EN),4.0,8.6,11.1,18.2
+MSB seguro (PT),13.6,18.2,13.1,16.7

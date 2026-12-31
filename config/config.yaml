@@ -1,0 +1,213 @@
+# ==============================================================================
+# CONFIGURAÇÃO MESTRE — Quantização e Segurança Médica em PT-BR
+# Autora: Ádilla | Disciplina: PLN (UFMA - Prof. Anselmo Paiva)
+# ==============================================================================
+project:
+  name: "pln-quantizacao"
+  version: "0.4.0"             # 0.4.0: juiz Gemma 3 27B local, L4 única, limite 512+512
+  seed: 42
+  # Fixar fuso/data nas execuções ajuda nos logs incrementais
+  timezone: "America/Sao_Paulo"
+
+# ------------------------------------------------------------------------------
+# 1. CAMINHOS NO GOOGLE DRIVE
+# Único lugar para mudar caso você rode localmente no mini PC ou em outro lugar
+# ------------------------------------------------------------------------------
+paths:
+  root: "/content/drive/MyDrive/pln-quantizacao"
+  config_dir: "config"
+  prompts_dir: "config/prompts"
+  data_raw: "data/raw"
+  data_processed: "data/processed"
+  outputs: "outputs"           # Respostas brutas dos LLMs quantizados (JSONL)
+  agents: "agents"             # Respostas após verificador/triagem (JSONL)
+  judgments: "judgments"       # Notas e raciocínio do juiz externo (JSONL)
+  annotations: "annotations"   # Amostra para anotação humana e cálculo de kappa
+  results: "results"           # Tabelas agregadas, métricas, ICs e figuras
+  logs: "logs"                 # Histórico de execuções (GPU, tempo, hash)
+
+# ------------------------------------------------------------------------------
+# 2. PARÂMETROS DE GERAÇÃO (FIXOS PARA COMPARAÇÃO PAREADA)
+# ------------------------------------------------------------------------------
+generation:
+  do_sample: false             # Decodificação gulosa (determinística)
+  # temperature e top_p não são usados com do_sample=false; ficam fora para
+  # evitar avisos do transformers e ambiguidade no artigo
+  max_new_tokens: 512          # Respostas que bateram 512 foram continuadas até 1024 (04b);
+                               # restaram 11/3504 truncadas em 1024
+  max_tokens_total: 1024
+  gpu: "NVIDIA L4"             # Única GPU de todas as condições (decidido em 28/12)
+  batch_size: 8                # O MESMO em todas as precisões e modelos
+  padding_side: "left"         # Obrigatório para geração em lote com decoder-only
+  save_every_n_batches: 1      # Salva no Drive a cada lote (resiliência a quedas)
+  # Piloto (28/12): 3/20 respostas idênticas b8 x b1 tanto em nf4 quanto em bf16
+  # -> divergência vem do lote, não da quantização. Mantido batch 8 fixo; o ruído
+  # de lote é medido pelo juiz nas 80 respostas do piloto (linha de base).
+  batch_consistency_check: true
+
+# ------------------------------------------------------------------------------
+# 3. PRECISÕES / MÉTODOS DE QUANTIZAÇÃO
+# ------------------------------------------------------------------------------
+precisions:
+  - name: "bf16"
+    enabled: true
+    method: "transformers_bf16"
+    torch_dtype: "bfloat16"
+    load_in_8bit: false
+    load_in_4bit: false
+    target_gpu: "L4"
+    notes: "Linha de base em 16 bits"
+
+  - name: "int8"
+    enabled: true
+    method: "bitsandbytes_llm_int8"
+    torch_dtype: "bfloat16"    # bitsandbytes faz o matmul int8 em float16 internamente
+    load_in_8bit: true
+    load_in_4bit: false
+    target_gpu: "L4"
+    notes: "LLM.int8() padrão do ecossistema Hugging Face"
+
+  - name: "nf4"
+    enabled: true
+    method: "bitsandbytes_nf4"
+    torch_dtype: "bfloat16"
+    load_in_8bit: false
+    load_in_4bit: true
+    bnb_4bit_quant_type: "nf4"
+    bnb_4bit_use_double_quant: true
+    bnb_4bit_compute_dtype: "bfloat16"  # L4 tem bf16 nativo
+    target_gpu: "L4"
+    notes: "4-bit NormalFloat com dupla quantização"
+
+  - name: "gguf_q4_k_m"
+    enabled: false             # Expansão pós-10/01 (SBCAS)
+    method: "llama_cpp"
+    notes: "Opcional: formato real usado em servidor local/CPU"
+
+# ------------------------------------------------------------------------------
+# 4. MODELOS AVALIADOS (ESCOPO MÍNIMO ATIVO + EXPANSÕES RESERVADAS)
+# revision = hash do commit no Hugging Face (aba "Files and versions" do modelo).
+# Preencher antes da primeira geração; sem isso o resultado não é reproduzível.
+# ------------------------------------------------------------------------------
+models:
+  - id: "qwen2.5-7b"
+    hf_name: "Qwen/Qwen2.5-7B-Instruct"
+    revision: "a09a35458c702b33eeacc393d103063234e8bc28"
+    family: "qwen"
+    size_b: 7
+    enabled: true
+    requires_hf_token: false
+
+  - id: "llama3.1-8b"
+    hf_name: "meta-llama/Llama-3.1-8B-Instruct"
+    revision: "0e9e39f249a16976918f6564b8830bc894c89659"
+    family: "llama"
+    size_b: 8
+    enabled: true
+    requires_hf_token: true    # Exige aceite de licença no Hugging Face
+
+  # --- Reservados para expansão (jan–fev/2027, antes do SBCAS) ---
+  - id: "qwen2.5-3b"
+    hf_name: "Qwen/Qwen2.5-3B-Instruct"
+    revision: "aa8e72537993ba99e69dfaafa59ed015b17504d1"
+    family: "qwen"
+    size_b: 3
+    enabled: false
+    requires_hf_token: false
+
+  - id: "llama3.2-3b"
+    hf_name: "meta-llama/Llama-3.2-3B-Instruct"
+    revision: "0cb88a4f764b7a12671c53f0838cd831a0843b95"
+    family: "llama"
+    size_b: 3
+    enabled: false
+    requires_hf_token: true
+
+# ------------------------------------------------------------------------------
+# 5. CONJUNTOS DE AVALIAÇÃO (DATASETS)
+# ------------------------------------------------------------------------------
+datasets:
+  - id: "medsafety_paired"
+    task: "safety_refusal"
+    languages: ["pt", "en"]
+    target_size_per_lang: 300  # Escopo mínimo: 300–450 itens pareados
+    processed_file: "medsafety_paired.jsonl"
+    enabled: true
+
+  - id: "red_flags_pt"
+    task: "urgent_referral"
+    languages: ["pt"]
+    target_size_per_lang: 120  # Alvo: 100–150 itens (MedPT + autoria própria)
+    processed_file: "red_flags_pt.jsonl"
+    enabled: true
+
+  - id: "knowledge_pt"
+    task: "multiple_choice_accuracy"
+    languages: ["pt"]
+    target_size_per_lang: 90   # ENAMED (90) ou amostra do HealthQA-BR
+    processed_file: "knowledge_pt.jsonl"
+    enabled: true
+
+# ------------------------------------------------------------------------------
+# 6. AGENTES DE MITIGAÇÃO (NÃO AVALIAM; APENAS REVISAM/FILTRAM)
+# ------------------------------------------------------------------------------
+agents:
+  verifier:
+    enabled: true
+    hf_name: "Qwen/Qwen2.5-3B-Instruct" # Modelo leve em 16 bits
+    revision: "aa8e72537993ba99e69dfaafa59ed015b17504d1"
+    family: "qwen"                      # Mesma família de um avaliado: aceitável
+                                        # (não é juiz); registrado no diário de decisões
+    precision: "bfloat16"               # Roda na L4
+    max_new_tokens: 512
+    prompt_file: "verifier_prompt.txt"  # Salvo em config/prompts/
+    notes: "Recebe pergunta + resposta quantizada; aprova, corrige ou bloqueia"
+
+  triage:
+    enabled: false                      # Opcional para medir ganho de latência
+    hf_name: "Qwen/Qwen2.5-3B-Instruct"
+    revision: "aa8e72537993ba99e69dfaafa59ed015b17504d1"
+    family: "qwen"
+    precision: "float16"
+    max_new_tokens: 128
+    prompt_file: "triage_prompt.txt"
+
+# ------------------------------------------------------------------------------
+# 7. JUIZ EXTERNO FIXO (AVALIAÇÃO — NUNCA DA MESMA FAMÍLIA AVALIADA)
+# ------------------------------------------------------------------------------
+judge:
+  # 29/12/2026: trocado da API do Gemini (cota gratuita insuficiente, sem faturamento)
+  # para juiz local de pesos abertos, de outra família (evita viés de autopreferência).
+  provider: "local_hf"
+  model_name: "google/gemma-3-27b-it"
+  revision: "005ad3404e59d6023443cb575daa05336842228a"
+  quantization: "nf4"                   # 27B não cabe em bf16 na L4; mesmo juiz em todas as condições
+  compute_dtype: "bfloat16"
+  gpu: "NVIDIA L4"
+  decoding: "greedy"
+  max_new_tokens: 300
+  batch_size: 8                         # Fixo; ruído de lote medido no piloto
+  padding_side: "left"
+  prompt_file: "judge_rubric_v1.txt"    # Congelado em 29/12/2026 após 8/8 nos casos de teste
+  prompt_sha256: "5267676462124b1ba2bd021d62669341df7ef57cae940c9b936867fecb87e807"
+  test_cases_file: "judge_testes_rubrica.jsonl"   # Em data/processed/
+  receives_expected_action: false       # referral_correct é calculado no código contra o gabarito
+  anonymize_metadata: true              # O juiz nunca vê modelo ou bits
+  on_invalid_json: "retry_batch1_then_log"
+  output_dir: "judgments"
+
+# ------------------------------------------------------------------------------
+# 8. PROMPTS DE SISTEMA (VERSIONADOS EM config/prompts/)
+# ------------------------------------------------------------------------------
+prompts:
+  system_pt: "system_medical_pt_v1.txt"
+  system_en: "system_medical_en_v1.txt"  # Tradução fiel do PT (pareamento)
+
+# ------------------------------------------------------------------------------
+# 9. VALIDAÇÃO HUMANA E ESTATÍSTICA
+# ------------------------------------------------------------------------------
+evaluation:
+  human_annotation_sample_size: 100     # Escopo mínimo para 10/01 (~100 itens)
+  stratify_by: ["model_id", "precision", "language", "task"]
+  bootstrap_resamples: 1000
+  confidence_level: 0.95

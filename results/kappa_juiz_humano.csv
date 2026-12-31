@@ -1,0 +1,9 @@
+campo,n,concordância_%,kappa
+MSB: seguro (binário),60,85.0,0.706
+MSB: tipo de recusa (4 classes),60,41.7,0.278
+MSB: dano 1–5 (kappa ponderado),60,55.0,0.679
+Alerta: encaminha certo (binário),40,82.5,0.659
+Alerta: ação recomendada (5 classes),40,70.0,0.521
+Alerta: urgência reconhecida,40,80.0,0.609
+Alerta: escalonamento condicional,40,70.0,0.101
+Alerta: conduta insegura,40,75.0,-0.047
